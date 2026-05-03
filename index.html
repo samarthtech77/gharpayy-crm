@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PG CRM MVP</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="index.css">
+    
+    <!-- React & ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <!-- Babel for in-browser JSX parsing -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+    <div id="root"></div>
+    
+    <script type="text/babel">
+const { createContext, useContext, useState, useEffect } = React;
+
+// --- MOCK INITIAL DATA ---
+const initialInventory = [
+  { id: 'p1', name: 'Zolo Liberty', area: 'Koramangala', priceMin: 8000, priceMax: 15000, availableBeds: 12, roomTypes: ['single', 'double'] },
+  { id: 'p2', name: 'Stanza Living', area: 'HSR', priceMin: 10000, priceMax: 18000, availableBeds: 5, roomTypes: ['single'] },
+  { id: 'p3', name: 'Colive Sunrise', area: 'HSR', priceMin: 6000, priceMax: 12000, availableBeds: 20, roomTypes: ['double', 'triple'] },
+  { id: 'p4', name: 'Nestaway Heights', area: 'Koramangala', priceMin: 12000, priceMax: 22000, availableBeds: 2, roomTypes: ['single'] },
+];
+
+const initialUsers = [
+  { id: 'u1', name: 'Alice (Flow Ops - HSR)', role: 'Flow Ops', assignedArea: 'HSR' },
+  { id: 'u2', name: 'Bob (Flow Ops - Koramangala)', role: 'Flow Ops', assignedArea: 'Koramangala' },
+  { id: 'u3', name: 'Charlie (TCM - HSR)', role: 'TCM', assignedArea: 'HSR' },
+  { id: 'u4', name: 'Diana (TCM - Koramangala)', role: 'TCM', assignedArea: 'Koramangala' },
+  { id: 'u5', name: 'Eve (HR/Admin)', role: 'HR', assignedArea: 'All' },
+  { id: 'u6', name: 'Frank (Owner)', role: 'Owner', assignedArea: 'All' }
+];
+
+const pipelineStages = [
+  'New Lead', 'Parsed', 'Inventory Matched', 'Tour Scheduled', 'Tour Done', 'Booked', 'Lost'
+];
+
+const StoreContext = createContext();
+
+const useStore = () => useContext(StoreContext);
+
+// --- MATCHING ENGINE ---
+const calculateMatchScore = (lead, property) => {
+  let score = 0;
+  let reasons = [];
+
+  if (lead.preferredArea && lead.preferredArea.toLowerCase() === property.area.toLowerCase()) {
+    score += 50;
+    reasons.push('Exact Area Match');
+  } else if (lead.preferredArea) {
+    score += 10;
+    reasons.push('Different Area');
+  }
+
+  if (lead.budget) {
+    if (lead.budget >= property.priceMin && lead.budget <= property.priceMax) {
+      score += 30;
+      reasons.push('Within Budget');
+    } else if (lead.budget >= property.priceMin * 0.8) {
+      score += 15;
+      reasons.push('Slightly Over Budget');
+    }
+  }
+
+  if (lead.roomType && property.roomTypes.includes(lead.roomType.toLowerCase())) {
+    score += 20;
+    reasons.push(`${lead.roomType} room available`);
+  }
+
+  return { score, reasons };
+};
+
+const StoreProvider = ({ children }) => {
+  const [inventory, setInventory] = useState(initialInventory);
+  const [leads, setLeads] = useState([]);
+  const [tours, setTours] = useState([]);
+  const [activeUser, setActiveUser] = useState(initialUsers[0]);
+
+  const addLead = (leadData) => {
+    const existingLead = leads.find(l => l.phone === leadData.phone);
+    if (existingLead) return { duplicate: true, lead: existingLead };
+
+    const newLead = {
+      id: `L-${Date.now()}`,
+      ...leadData,
+      status: 'New Lead',
+      createdAt: new Date().toISOString()
+    };
+    setLeads([...leads, newLead]);
+    return { duplicate: false, lead: newLead };
+  };
+
+  const updateLeadStatus = (leadId, newStatus) => {
+    setLeads(leads.map(l => l.id === leadId ? { ...l, status: newStatus } : l));
+  };
+
+  const scheduleTour = (leadId, propertyId, date, time) => {
+    const newTour = { id: `T-${Date.now()}`, leadId, propertyId, date, time, status: 'scheduled', outcome: null };
+    setTours([...tours, newTour]);
+    updateLeadStatus(leadId, 'Tour Scheduled');
+  };
+
+  const completeTour = (tourId, outcome, notes) => {
+    setTours(tours.map(t => t.id === tourId ? { ...t, status: 'done', outcome, notes } : t));
+    const tour = tours.find(t => t.id === tourId);
+    if (tour) {
+      if (outcome === 'Booked') updateLeadStatus(tour.leadId, 'Booked');
+      else if (outcome === 'Lost') updateLeadStatus(tour.leadId, 'Lost');
+      else updateLeadStatus(tour.leadId, 'Tour Done');
+    }
+  };
+
+  const getMatchedInventory = (lead) => {
+    const scored = inventory.map(prop => {
+      const { score, reasons } = calculateMatchScore(lead, prop);
+      return { ...prop, matchScore: score, matchReasons: reasons };
+    }).filter(p => p.matchScore > 0);
+    return scored.sort((a, b) => b.matchScore - a.matchScore);
+  };
+
+  const store = { inventory, setInventory, leads, setLeads, addLead, updateLeadStatus, tours, setTours, scheduleTour, completeTour, users: initialUsers, activeUser, setActiveUser, getMatchedInventory, pipelineStages };
+  return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
+};
+
+const getStatusBadgeClass = (status) => {
+  switch(status) {
+    case 'New Lead': return 'badge-stage-new';
+    case 'Parsed': return 'badge-stage-parsed';
+    case 'Inventory Matched': return 'badge-stage-matched';
+    case 'Tour Scheduled': return 'badge-stage-scheduled';
+    case 'Tour Done': return 'badge-stage-done';
+    case 'Booked': return 'badge-green';
+    case 'Lost': return 'badge-red';
+    default: return 'badge-gray';
+  }
+};
+
+// --- COMPONENTS ---
+
+const QuickAddLead = () => {
+  const { addLead, getMatchedInventory, scheduleTour } = useStore();
+  const [formData, setFormData] = useState({ name: '', phone: '', rawInput: '' });
+  const [parsedData, setParsedData] = useState({ preferredArea: '', budget: '', roomType: 'single' });
+  const [matches, setMatches] = useState([]);
+  const [duplicateWarning, setDuplicateWarning] = useState(null);
+  const [successMsg, setSuccessMsg] = useState('');
+
+  useEffect(() => {
+    const text = formData.rawInput.toLowerCase();
+    let area = parsedData.preferredArea;
+    let budget = parsedData.budget;
+    let roomType = parsedData.roomType;
+
+    if (text.includes('hsr')) area = 'HSR';
+    if (text.includes('koramangala')) area = 'Koramangala';
+    const numbers = text.match(/\d+/g);
+    if (numbers) {
+      const potentials = numbers.filter(n => parseInt(n) > 3000 && parseInt(n) < 50000);
+      if (potentials.length > 0) budget = parseInt(potentials[0]);
+    }
+    if (text.includes('double') || text.includes('sharing')) roomType = 'double';
+
+    if (area !== parsedData.preferredArea || budget !== parsedData.budget || roomType !== parsedData.roomType) {
+      setParsedData({ preferredArea: area, budget, roomType });
+    }
+  }, [formData.rawInput]);
+
+  useEffect(() => {
+    if (parsedData.preferredArea || parsedData.budget) {
+      setMatches(getMatchedInventory(parsedData));
+    } else {
+      setMatches([]);
+    }
+  }, [parsedData]);
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    setDuplicateWarning(null);
+    setSuccessMsg('');
+    const result = addLead({ name: formData.name, phone: formData.phone, ...parsedData });
+    if (result.duplicate) {
+      setDuplicateWarning(result.lead);
+    } else {
+      setSuccessMsg('Lead Parsed & Added Successfully!');
+      setTimeout(() => setSuccessMsg(''), 3000);
+      setFormData({ name: '', phone: '', rawInput: '' });
+    }
+  };
+
+  const handleScheduleTour = (leadId, propertyId) => {
+    const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+    scheduleTour(leadId, propertyId, tomorrow.toISOString().split('T')[0], '14:00');
+    setSuccessMsg('Tour Scheduled Successfully!');
+    setDuplicateWarning(null);
+    setTimeout(() => {
+      setSuccessMsg('');
+      setFormData({ name: '', phone: '', rawInput: '' });
+      setParsedData({ preferredArea: '', budget: '', roomType: 'single' });
+    }, 2000);
+  };
+
+  const bestMatch = matches[0];
+
+  return (
+    <div className="card" style={{maxWidth: '800px', margin: '0 auto'}}>
+      <h2>Quick Add Lead</h2>
+      <p className="text-muted" style={{marginBottom: '24px'}}>Paste unstructured notes or fill details manually. The system will auto-parse and match inventory instantly.</p>
+      {successMsg && <div className="badge badge-green" style={{marginBottom: '16px', padding: '12px', width: '100%'}}>{successMsg}</div>}
+
+      <form onSubmit={handleSubmit} className="grid grid-2" style={{alignItems: 'start'}}>
+        <div className="grid gap-4">
+          <div className="form-group">
+            <label className="form-label">Client Name</label>
+            <input required type="text" className="form-input" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} placeholder="e.g. John Doe"/>
+          </div>
+          <div className="form-group">
+            <label className="form-label">Phone Number</label>
+            <input required type="tel" className="form-input" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} placeholder="e.g. 9876543210"/>
+          </div>
+          <div className="form-group">
+            <label className="form-label">Notes (Paste WhatsApp/Call notes here)</label>
+            <textarea className="form-textarea" value={formData.rawInput} onChange={e => setFormData({...formData, rawInput: e.target.value})} placeholder="e.g. Looking for a single room in HSR around 12000" />
+          </div>
+          <button type="submit" className="btn btn-primary" style={{width: '100%'}}>Process Lead</button>
+        </div>
+
+        <div className="card" style={{backgroundColor: 'var(--bg-color)', border: 'none'}}>
+          <h3>Live Parsing & Matching</h3>
+          <div className="grid gap-2" style={{marginBottom: '16px'}}>
+            <div className="flex justify-between"><span className="text-muted">Detected Area:</span><strong>{parsedData.preferredArea || '---'}</strong></div>
+            <div className="flex justify-between"><span className="text-muted">Detected Budget:</span><strong>{parsedData.budget ? `₹${parsedData.budget}` : '---'}</strong></div>
+            <div className="flex justify-between"><span className="text-muted">Room Type:</span><strong style={{textTransform: 'capitalize'}}>{parsedData.roomType}</strong></div>
+          </div>
+          <hr style={{borderColor: 'var(--border-color)', marginBottom: '16px'}} />
+
+          {duplicateWarning && (
+            <div className="card" style={{borderColor: 'var(--warning-color)', backgroundColor: '#fffbeb', marginBottom: '16px'}}>
+              <h4 style={{color: 'var(--warning-color)', fontSize: '14px', marginBottom: '8px'}}>⚠️ Duplicate Lead Detected</h4>
+              <p className="text-muted" style={{fontSize: '12px', marginBottom: '12px'}}>Lead {duplicateWarning.name} exists in stage: <strong>{duplicateWarning.status}</strong>.</p>
+              {bestMatch && <button type="button" className="btn btn-primary" style={{width: '100%', fontSize: '12px'}} onClick={() => handleScheduleTour(duplicateWarning.id, bestMatch.id)}>Use existing lead & Schedule Tour</button>}
+            </div>
+          )}
+
+          {!duplicateWarning && bestMatch ? (
+            <div className="best-match" style={{padding: '16px', borderRadius: '8px'}}>
+              <div className="best-match-label">Best Match Score: {bestMatch.matchScore}</div>
+              <h4 style={{marginBottom: '4px'}}>{bestMatch.name}</h4>
+              <p className="text-muted" style={{fontSize: '12px', marginBottom: '8px'}}>₹{bestMatch.priceMin} - ₹{bestMatch.priceMax} • {bestMatch.availableBeds} beds available</p>
+              <div style={{display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '12px'}}>
+                {bestMatch.matchReasons.map((r, i) => <span key={i} className="badge badge-green" style={{fontSize: '10px'}}>{r}</span>)}
+              </div>
+            </div>
+          ) : (
+            <div className="text-muted" style={{fontSize: '12px', textAlign: 'center', padding: '24px 0'}}>Enter details to see property matches</div>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+};
+
+const FlowOpsDashboard = () => {
+  const { leads, inventory, activeUser, getMatchedInventory, scheduleTour } = useStore();
+  const myLeads = leads.filter(l => activeUser.assignedArea === 'All' || l.preferredArea === activeUser.assignedArea);
+  const actionRequiredLeads = myLeads.filter(l => ['New Lead', 'Parsed', 'Inventory Matched'].includes(l.status));
+  const scheduledLeads = myLeads.filter(l => l.status === 'Tour Scheduled');
+  const myInventory = inventory.filter(p => activeUser.assignedArea === 'All' || p.area === activeUser.assignedArea);
+  const totalBeds = myInventory.reduce((acc, p) => acc + p.availableBeds, 0);
+  const totalLeads = myLeads.length;
+
+  const getNextAction = (lead) => {
+    if (lead.status === 'New Lead') return 'Parse Data';
+    if (lead.status === 'Parsed') return 'Review Matches';
+    if (lead.status === 'Inventory Matched') return 'Schedule Tour';
+    return 'Follow Up';
+  };
+
+  const handleScheduleAction = (lead) => {
+    const matches = getMatchedInventory(lead);
+    if (matches.length > 0) {
+      const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+      scheduleTour(lead.id, matches[0].id, tomorrow.toISOString().split('T')[0], '14:00');
+    } else {
+      alert('No matching inventory to schedule tour.');
+    }
+  };
+
+  return (
+    <div className="grid gap-4">
+      <div className="flex justify-between items-center"><h2>Flow Ops Dashboard <span className="badge badge-blue">{activeUser.assignedArea}</span></h2></div>
+      
+      {activeUser.assignedArea !== 'All' && (
+        <div style={{backgroundColor: '#fffbeb', border: '1px solid #fef08a', padding: '12px', borderRadius: '8px', color: '#854d0e', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px'}}>
+          <span style={{fontSize: '16px'}}>📍</span> 
+          <span><strong>Area Lock Active:</strong> You are only viewing leads and inventory for <strong>{activeUser.assignedArea}</strong>.</span>
+        </div>
+      )}
+
+      <div className="grid grid-3">
+        <div className="card"><div className="text-muted">Total Active Leads</div><h1 style={{marginBottom: 0, marginTop: '8px'}}>{totalLeads}</h1></div>
+        <div className="card"><div className="text-muted">Available Beds</div><h1 style={{marginBottom: 0, marginTop: '8px'}}>{totalBeds}</h1></div>
+        <div className="card" style={{border: totalLeads > totalBeds ? '2px solid var(--warning-color)' : ''}}><div className="text-muted">Inventory Pressure</div><h1 style={{marginBottom: 0, marginTop: '8px'}}>{totalLeads > totalBeds ? 'High Demand' : 'High Supply'}</h1></div>
+      </div>
+
+      <div className="card">
+        <h3>Action Required ({actionRequiredLeads.length})</h3>
+        {actionRequiredLeads.length === 0 && <p className="text-muted">No pending leads.</p>}
+        <div className="grid gap-4" style={{marginTop: '16px'}}>
+          {actionRequiredLeads.map(lead => {
+            const matches = getMatchedInventory(lead);
+            const bestMatch = matches[0];
+            return (
+              <div key={lead.id} style={{padding: '16px', border: '1px solid var(--border-color)', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
+                <div>
+                  <h4 style={{marginBottom: '4px'}}>{lead.name}</h4>
+                  <div className="text-muted" style={{fontSize: '12px'}}>{lead.phone} • {lead.budget ? `₹${lead.budget}` : 'No Budget'} • {lead.preferredArea}</div>
+                  <div style={{marginTop: '8px'}}><span className={`badge ${getStatusBadgeClass(lead.status)}`}>{lead.status}</span></div>
+                </div>
+                <div style={{flex: 1, margin: '0 24px', backgroundColor: '#f8fafc', padding: '12px', borderRadius: '8px'}}>
+                  <div className="text-muted" style={{fontSize: '11px', textTransform: 'uppercase', marginBottom: '4px'}}>Best Match</div>
+                  {bestMatch ? (
+                    <><strong>{bestMatch.name}</strong> (Score: {bestMatch.matchScore})<div style={{fontSize: '12px', color: 'var(--success-color)'}}>Fits: {bestMatch.matchReasons[0]}</div></>
+                  ) : <div className="text-muted" style={{fontSize: '12px'}}>No direct matches</div>}
+                </div>
+                <div style={{textAlign: 'right'}}>
+                  <div className="text-muted" style={{fontSize: '11px', textTransform: 'uppercase', marginBottom: '8px', color: 'var(--primary-color)', fontWeight: 'bold'}}>✨ Suggested Action</div>
+                  <button className="btn btn-primary" onClick={() => handleScheduleAction(lead)} disabled={!bestMatch}>{getNextAction(lead)}</button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className="card">
+        <h3>Pipeline: Tours Scheduled</h3>
+        <table style={{width: '100%', borderCollapse: 'collapse', marginTop: '16px'}}>
+          <thead><tr style={{borderBottom: '1px solid var(--border-color)', textAlign: 'left'}}><th style={{padding: '12px'}}>Lead</th><th style={{padding: '12px'}}>Status</th></tr></thead>
+          <tbody>
+            {scheduledLeads.map(lead => (
+              <tr key={lead.id} style={{borderBottom: '1px solid var(--border-color)'}}>
+                <td style={{padding: '12px'}}><strong>{lead.name}</strong> <br/><span className="text-muted" style={{fontSize: '12px'}}>{lead.preferredArea}</span></td>
+                <td style={{padding: '12px'}}><span className={`badge ${getStatusBadgeClass(lead.status)}`}>{lead.status}</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
+const TcmDashboard = () => {
+  const { tours, leads, inventory, activeUser, completeTour } = useStore();
+  const [checklist, setChecklist] = useState({});
+
+  const myTours = tours.filter(t => {
+    if (activeUser.assignedArea === 'All') return true;
+    const prop = inventory.find(p => p.id === t.propertyId);
+    return prop && prop.area === activeUser.assignedArea;
+  });
+
+  const pendingTours = myTours.filter(t => t.status === 'scheduled');
+  const completedTours = myTours.filter(t => t.status === 'done');
+
+  const handleToggleCheck = (tourId, step) => setChecklist(prev => ({ ...prev, [tourId]: { ...(prev[tourId] || {}), [step]: !prev[tourId]?.[step] } }));
+  const handleOutcome = (tourId, outcome) => completeTour(tourId, outcome, 'Marked by TCM');
+
+  return (
+    <div className="grid gap-4">
+      <div className="flex justify-between items-center"><h2>TCM Dashboard <span className="badge badge-blue">{activeUser.assignedArea}</span></h2></div>
+
+      {activeUser.assignedArea !== 'All' && (
+        <div style={{backgroundColor: '#fffbeb', border: '1px solid #fef08a', padding: '12px', borderRadius: '8px', color: '#854d0e', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px'}}>
+          <span style={{fontSize: '16px'}}>📍</span> 
+          <span><strong>Area Lock Active:</strong> You are only viewing tours for properties in <strong>{activeUser.assignedArea}</strong>.</span>
+        </div>
+      )}
+
+      <div className="card">
+        <h3>Today's Scheduled Tours ({pendingTours.length})</h3>
+        {pendingTours.length === 0 && <p className="text-muted">No pending tours for your area.</p>}
+        <div className="grid gap-4" style={{marginTop: '16px'}}>
+          {pendingTours.map(tour => {
+            const lead = leads.find(l => l.id === tour.leadId);
+            const property = inventory.find(p => p.id === tour.propertyId);
+            const matchDetails = lead && property ? calculateMatchScore(lead, property) : { score: 0, reasons: [] };
+            if (!lead || !property) return null;
+
+            return (
+              <div key={tour.id} style={{padding: '16px', border: '1px solid var(--border-color)', borderRadius: '8px'}}>
+                <div className="flex justify-between" style={{marginBottom: '16px'}}>
+                  <div><h4 style={{marginBottom: '4px'}}>{lead.name} • <span className="text-muted">{lead.phone}</span></h4><div className="text-muted" style={{fontSize: '14px'}}>Visiting <strong>{property.name}</strong> at {tour.time}</div></div>
+                  <div><span className="badge badge-yellow">High Intent</span></div>
+                </div>
+                <div className="grid grid-2" style={{gap: '24px'}}>
+                  <div style={{backgroundColor: '#f8fafc', padding: '12px', borderRadius: '8px'}}>
+                    <div className="text-muted" style={{fontSize: '11px', textTransform: 'uppercase', marginBottom: '8px'}}>Pitching Guide</div>
+                    <ul style={{paddingLeft: '20px', fontSize: '13px'}}>
+                      {matchDetails.reasons.map((r, i) => <li key={i} style={{marginBottom: '4px'}}><strong>{r}</strong></li>)}
+                      <li>Budget: {lead.budget ? `₹${lead.budget}` : 'Any'} vs Prop: ₹{property.priceMin}</li>
+                    </ul>
+                  </div>
+                  <div>
+                    <div className="text-muted" style={{fontSize: '11px', textTransform: 'uppercase', marginBottom: '8px'}}>Closing Checklist</div>
+                    <label style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', fontSize: '14px'}}><input type="checkbox" checked={checklist[tour.id]?.arrived || false} onChange={() => handleToggleCheck(tour.id, 'arrived')} />Client Arrived</label>
+                    <label style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', fontSize: '14px'}}><input type="checkbox" checked={checklist[tour.id]?.shown || false} onChange={() => handleToggleCheck(tour.id, 'shown')} />Shown {property.roomTypes.join('/')} Room</label>
+                    <label style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px', fontSize: '14px'}}><input type="checkbox" checked={checklist[tour.id]?.objections || false} onChange={() => handleToggleCheck(tour.id, 'objections')} />Handled Price Objections</label>
+                    <div className="flex gap-2">
+                      <button className="btn btn-primary" style={{backgroundColor: 'var(--success-color)'}} onClick={() => handleOutcome(tour.id, 'Booked')}>Booked</button>
+                      <button className="btn btn-outline" onClick={() => handleOutcome(tour.id, 'Follow-up')}>Follow Up</button>
+                      <button className="btn btn-outline" style={{color: 'var(--danger-color)', borderColor: 'var(--danger-color)'}} onClick={() => handleOutcome(tour.id, 'Lost')}>Lost</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className="card">
+        <h3>Completed Tours</h3>
+        {completedTours.length === 0 && <p className="text-muted" style={{fontSize: '14px'}}>No completed tours yet.</p>}
+        <div className="grid gap-2">
+          {completedTours.map(t => {
+            const lead = leads.find(l => l.id === t.leadId);
+            return (
+              <div key={t.id} className="flex justify-between items-center" style={{padding: '12px', borderBottom: '1px solid var(--border-color)'}}>
+                <span>{lead?.name || 'Unknown Lead'}</span>
+                <span className={`badge ${t.outcome === 'Booked' ? 'badge-green' : t.outcome === 'Lost' ? 'badge-red' : 'badge-yellow'}`}>{t.outcome}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const HrAdminDashboard = () => {
+  const { leads, tours, inventory } = useStore();
+  const totalLeads = leads.length;
+  const totalTours = tours.length;
+  const conversions = tours.filter(t => t.outcome === 'Booked').length;
+  const conversionRate = totalTours > 0 ? ((conversions / totalTours) * 100).toFixed(1) : 0;
+
+  const areas = ['Koramangala', 'HSR'];
+  const areaMetrics = areas.map(area => {
+    const areaLeads = leads.filter(l => l.preferredArea === area).length;
+    const areaBeds = inventory.filter(p => p.area === area).reduce((acc, p) => acc + p.availableBeds, 0);
+    let status = 'Balanced';
+    if (areaLeads > areaBeds * 1.5) status = 'High Demand';
+    else if (areaBeds > areaLeads * 1.5) status = 'High Supply';
+    return { area, leads: areaLeads, beds: areaBeds, status };
+  });
+
+  return (
+    <div className="grid gap-4">
+      <h2>War Room (HR / Admin)</h2>
+      <div className="grid grid-3">
+        <div className="card"><div className="text-muted">Total Leads</div><h1 style={{marginBottom: 0, marginTop: '8px'}}>{totalLeads}</h1></div>
+        <div className="card"><div className="text-muted">Tours Scheduled</div><h1 style={{marginBottom: 0, marginTop: '8px'}}>{totalTours}</h1></div>
+        <div className="card"><div className="text-muted">Conversion Rate</div><h1 style={{marginBottom: 0, marginTop: '8px', color: 'var(--success-color)'}}>{conversionRate}%</h1></div>
+      </div>
+
+      <div className="card">
+        <h3>Area Performance & Bottlenecks</h3>
+        <table style={{width: '100%', borderCollapse: 'collapse', marginTop: '16px'}}>
+          <thead><tr style={{borderBottom: '1px solid var(--border-color)', textAlign: 'left', fontSize: '14px'}}><th style={{padding: '12px'}}>Area</th><th style={{padding: '12px'}}>Active Leads</th><th style={{padding: '12px'}}>Available Beds</th><th style={{padding: '12px'}}>Status Flag</th></tr></thead>
+          <tbody>
+            {areaMetrics.map(m => (
+              <tr key={m.area} style={{borderBottom: '1px solid var(--border-color)'}}>
+                <td style={{padding: '12px'}}><strong>{m.area}</strong></td><td style={{padding: '12px'}}>{m.leads}</td><td style={{padding: '12px'}}>{m.beds}</td>
+                <td style={{padding: '12px'}}>
+                  <span className={`badge ${m.status === 'High Demand' ? 'badge-red' : m.status === 'High Supply' ? 'badge-yellow' : 'badge-green'}`}>{m.status}</span>
+                  {m.status === 'High Supply' && <div className="text-muted" style={{fontSize: '11px', marginTop: '4px'}}>Need more top-of-funnel leads</div>}
+                  {m.status === 'High Demand' && <div className="text-muted" style={{fontSize: '11px', marginTop: '4px'}}>Need to acquire more properties</div>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      
+      <div className="card">
+        <h3>Pipeline Health</h3>
+        <div className="flex" style={{gap: '2px', height: '32px', marginTop: '16px', borderRadius: '4px', overflow: 'hidden'}}>
+          <div style={{flex: totalLeads || 1, background: '#cbd5e1'}} title="Total Leads"></div>
+          <div style={{flex: tours.length || 0, background: '#60a5fa'}} title="Tours Scheduled"></div>
+          <div style={{flex: conversions || 0, background: '#34d399'}} title="Conversions"></div>
+        </div>
+        <div className="flex justify-between text-muted" style={{fontSize: '12px', marginTop: '8px'}}><span>Total Leads</span><span>Tours</span><span>Booked</span></div>
+      </div>
+    </div>
+  );
+};
+
+const OwnerDashboard = () => {
+  const { inventory, tours } = useStore();
+  const ownerProperties = inventory.filter(p => ['p1', 'p3'].includes(p.id));
+
+  return (
+    <div className="grid gap-4">
+      <h2>Owner Portal</h2><p className="text-muted">Welcome back. Here is the real-time status of your inventory.</p>
+      <div className="grid grid-2">
+        {ownerProperties.map(property => {
+          const propTours = tours.filter(t => t.propertyId === property.id);
+          const booked = propTours.filter(t => t.outcome === 'Booked').length;
+          return (
+            <div key={property.id} className="card">
+              <div className="flex justify-between items-center" style={{marginBottom: '16px'}}><h3 style={{marginBottom: 0}}>{property.name}</h3><span className="badge badge-blue">{property.area}</span></div>
+              <div className="grid grid-2" style={{gap: '16px', marginBottom: '16px'}}>
+                <div><div className="text-muted" style={{fontSize: '12px'}}>Available Beds</div><div style={{fontSize: '24px', fontWeight: 'bold'}}>{property.availableBeds}</div></div>
+                <div><div className="text-muted" style={{fontSize: '12px'}}>Price Range</div><div style={{fontSize: '14px', fontWeight: 'bold', marginTop: '8px'}}>₹{property.priceMin} - ₹{property.priceMax}</div></div>
+              </div>
+              <hr style={{borderColor: 'var(--border-color)', margin: '16px 0'}} />
+              <div>
+                <div className="text-muted" style={{fontSize: '12px', marginBottom: '8px'}}>Tours Generated</div>
+                <div className="flex items-center gap-4"><div><strong style={{fontSize: '18px'}}>{propTours.length}</strong> Total</div><div><strong style={{fontSize: '18px', color: 'var(--success-color)'}}>{booked}</strong> Conversions</div></div>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  );
+};
+
+const Coach = () => {
+  const { leads, inventory, tours, activeUser } = useStore();
+  const [suggestion, setSuggestion] = useState('');
+
+  useEffect(() => {
+    const actionRequiredLeads = leads.filter(l => ['New Lead', 'Parsed', 'Inventory Matched'].includes(l.status) && (activeUser.assignedArea === 'All' || l.preferredArea === activeUser.assignedArea));
+    const pendingTours = tours.filter(t => t.status === 'scheduled');
+    let newSuggestion = '';
+
+    if (activeUser.role === 'Flow Ops') {
+      if (actionRequiredLeads.length > 0) newSuggestion = `🎯 You have ${actionRequiredLeads.length} leads waiting. Schedule tours to clear your pipeline!`;
+      else newSuggestion = `✨ Pipeline is clear! Great job handling all leads.`;
+    } else if (activeUser.role === 'TCM') {
+      if (pendingTours.length > 0) newSuggestion = `🚀 You have ${pendingTours.length} high-intent tours today. Focus on the closing checklist!`;
+      else newSuggestion = `☕ No tours scheduled for you yet.`;
+    } else if (activeUser.role === 'HR') {
+      const unusedBeds = inventory.reduce((acc, p) => acc + p.availableBeds, 0);
+      newSuggestion = `⚠️ System shows ${unusedBeds} unused beds across inventory. Run marketing campaigns for top-of-funnel leads.`;
+    }
+    setSuggestion(newSuggestion);
+  }, [leads, inventory, tours, activeUser]);
+
+  if (!suggestion || activeUser.role === 'Owner') return null;
+
+  return (
+    <div className="coach-panel">
+      <div style={{display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px'}}>
+        <div style={{width: '8px', height: '8px', backgroundColor: 'var(--primary-color)', borderRadius: '50%', animation: 'pulse 2s infinite'}}></div>
+        <strong style={{fontSize: '12px', textTransform: 'uppercase', color: 'var(--primary-color)'}}>Ops Coach</strong>
+      </div>
+      <p style={{fontSize: '13px', margin: 0}}>{suggestion}</p>
+      <style>{`@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.4); } 70% { box-shadow: 0 0 0 6px rgba(79, 70, 229, 0); } 100% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0); } }`}</style>
+    </div>
+  );
+};
+
+const AppContent = () => {
+  const { activeUser, users, setActiveUser } = useStore();
+  const [currentView, setCurrentView] = useState('quickAdd');
+
+  const getAvailableViews = () => {
+    switch (activeUser.role) {
+      case 'Flow Ops': return [{ id: 'quickAdd', label: 'Quick Add Lead' }, { id: 'flowOps', label: 'Ops Dashboard' }];
+      case 'TCM': return [{ id: 'tcm', label: 'TCM Dashboard' }];
+      case 'HR': return [{ id: 'hr', label: 'War Room (HR)' }];
+      case 'Owner': return [{ id: 'owner', label: 'Owner View' }];
+      default: return [];
+    }
+  };
+
+  const views = getAvailableViews();
+
+  React.useEffect(() => {
+    const defaultView = getAvailableViews()[0]?.id;
+    if (defaultView) setCurrentView(defaultView);
+  }, [activeUser]);
+
+  return (
+    <div className="app-container">
+      <div className="sidebar">
+        <div>
+          <h1 style={{color: 'var(--primary-color)', fontSize: '20px', letterSpacing: '-0.5px'}}>PG Ops Engine</h1>
+          <div className="form-group" style={{marginTop: '24px'}}>
+            <label className="form-label text-muted" style={{fontSize: '12px', textTransform: 'uppercase'}}>Simulate User Role</label>
+            <select className="form-select" value={activeUser.id} onChange={(e) => setActiveUser(users.find(u => u.id === e.target.value))}>
+              {users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+            </select>
+          </div>
+        </div>
+        <nav style={{display: 'flex', flexDirection: 'column', gap: '8px'}}>
+          {views.map(view => (
+            <div key={view.id} className={`nav-item ${currentView === view.id ? 'active' : ''}`} onClick={() => setCurrentView(view.id)}>{view.label}</div>
+          ))}
+        </nav>
+        <div style={{marginTop: 'auto'}}>
+          <div className="text-muted" style={{fontSize: '12px'}}>Active Area: <strong>{activeUser.assignedArea}</strong></div>
+        </div>
+      </div>
+      <div className="main-content">
+        {currentView === 'quickAdd' && <QuickAddLead />}
+        {currentView === 'flowOps' && <FlowOpsDashboard />}
+        {currentView === 'tcm' && <TcmDashboard />}
+        {currentView === 'hr' && <HrAdminDashboard />}
+        {currentView === 'owner' && <OwnerDashboard />}
+        <Coach />
+      </div>
+    </div>
+  );
+};
+
+const App = () => (
+  <StoreProvider>
+    <AppContent />
+  </StoreProvider>
+);
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<App />);
+    </script>
+</body>
+</html>
