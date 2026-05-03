@@ -4,6 +4,11 @@ A smart, logic-driven CRM MVP designed specifically for PG (Paying Guest) Bookin
 
 ---
 
+## 🚀 Live Demo
+https://samarthtech77.github.io/gharpayy-crm/
+
+---
+
 ## 🗺️ User Flow
 This system is built around a guided, frictionless pipeline journey:
 1. **Lead Ingestion**: Operator pastes rough notes from WhatsApp or a call into the *Quick Add* form.
@@ -23,6 +28,15 @@ This isn't just a database interface; it's an operational engine that makes deci
 - **Auto Property Recommendation**: The property with the highest `matchScore` is surfaced instantly, eliminating the need for ops agents to manually search availability sheets.
 - **Pipeline Automation**: State transitions are heavily automated. A lead moves from `New` → `Parsed` → `Matched` → `Tour Scheduled` → `Booked` automatically as actions are taken, reducing manual data entry errors.
 - **Duplicate Shield**: Incoming phone numbers are checked against existing leads. If matched, the system blocks re-entry and prompts the user to route the new inquiry to the existing lead's active pipeline.
+
+---
+
+## 🧩 Area-Based Ownership
+
+Each user operates within a specific area (e.g., HSR, Koramangala), ensuring:
+- localized lead handling
+- targeted inventory matching
+- realistic operational simulation
 
 ---
 
